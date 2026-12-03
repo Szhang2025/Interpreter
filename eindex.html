@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to Build an Interpreter: A Hands-On Tutorial with a 50-Question Quiz</title>
+<style>
+  :root {
+    --bg: #fbfbf8; --fg: #1e1e1e; --muted: #5c5c5c;
+    --accent: #1a6b3c; --accent-soft: #e6f2ea;
+    --code-bg: #1e1e1e; --code-fg: #e8e8e8;
+    --border: #d8d8d0;
+    --warn-bg: #fff4e0; --warn-border: #e0a800;
+    --ok: #1a6b3c; --ok-bg: #e6f2ea;
+    --bad: #b3261e; --bad-bg: #fdecea;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg); color: var(--fg); line-height: 1.65;
+  }
+  header {
+    background: linear-gradient(135deg, #1a6b3c, #0d3d22);
+    color: white; padding: 3rem 1.5rem 2.5rem; text-align: center;
+  }
+  header h1 { margin: 0 0 .5rem; font-size: 2.1rem; letter-spacing: -.02em; }
+  header p { margin: 0; opacity: .85; font-size: 1.05rem; }
+  main { max-width: 880px; margin: 0 auto; padding: 2rem 1.5rem 4rem; }
+  nav.toc {
+    background: white; border: 1px solid var(--border); border-radius: 10px;
+    padding: 1.2rem 1.5rem; margin: 0 0 2.5rem;
+  }
+  nav.toc h2 { margin: 0 0 .75rem; font-size: .85rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  nav.toc ol { margin: 0; padding-left: 1.2rem; columns: 2; column-gap: 2rem; }
+  nav.toc li { margin: .3rem 0; break-inside: avoid; }
+  nav.toc a { color: var(--accent); text-decoration: none; }
+  nav.toc a:hover { text-decoration: underline; }
+  section { margin-bottom: 3rem; scroll-margin-top: 1rem; }
+  h2 {
+    font-size: 1.5rem; border-bottom: 2px solid var(--accent-soft);
+    padding-bottom: .4rem; margin: 0 0 1.2rem; color: var(--accent);
+  }
+  h3 { font-size: 1.1rem; margin: 1.8rem 0 .6rem; }
+  p { margin: .8rem 0; }
+  code {
+    font-family: "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
+    font-size: .88em; background: #eeece4; padding: .12em .35em; border-radius: 4px;
+  }
+  pre {
+    background: var(--code-bg); color: var(--code-fg); padding: 1rem 1.2rem;
+    border-radius: 8px; overflow-x: auto; font-size: .85rem; line-height: 1.55; margin: 1rem 0;
+  }
+  pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+  .prompt { color: #7fd88f; }
+  .comment { color: #888; }
+  .note { background: var(--accent-soft); border-left: 4px solid var(--accent); padding: .9rem 1.1rem; border-radius: 0 8px 8px 0; margin: 1.2rem 0; }
+  .note strong { color: var(--accent); }
+  .warn { background: var(--warn-bg); border-left: 4px solid var(--warn-border); padding: .9rem 1.1rem; border-radius: 0 8px 8px 0; margin: 1.2rem 0; }
+  table { width: 100%; border-collapse: collapse; margin: 1.2rem 0; font-size: .93rem; }
+  th, td { text-align: left; padding: .55rem .8rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  td code { white-space: nowrap; }
+  ul.check { list-style: none; padding-left: 0; }
+  ul.check li { padding-left: 1.6rem; position: relative; margin: .35rem 0; }
+  ul.check li::before { content: "✓"; position: absolute; left: 0; color: var(--accent); font-weight: bold; }
+  ul.check.cross li::before { content: "✗"; color: var(--bad); }
+  footer {
+    text-align: center; padding: 2rem 1rem 3rem; color: var(--muted);
+    font-size: .85rem; border-top: 1px solid var(--border); margin-top: 3rem;
+  }
+  .pipeline { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 1.2rem 0; }
+  .pipeline span { background: white; border: 1px solid var(--border); border-radius: 8px; padding: .5rem .9rem; font-size: .9rem; font-weight: 600; }
+  .pipeline .arrow { border: none; background: none; padding: 0 .2rem; color: var(--muted); font-weight: normal; }
+
+  #quiz { border-top: 3px solid var(--accent); padding-top: 1.5rem; }
+  .quiz-intro { background: white; border: 1px solid var(--border); border-radius: 10px; padding: 1.2rem 1.5rem; margin-bottom: 1.5rem; }
+  .quiz-score {
+    position: sticky; top: 0; z-index: 10;
+    background: var(--accent); color: white;
+    padding: .7rem 1.2rem; border-radius: 8px;
+    margin: 0 0 1.5rem; font-weight: 600;
+    box-shadow: 0 2px 6px rgba(0,0,0,.12);
+  }
+  .quiz-score span { font-variant-numeric: tabular-nums; }
+  .question {
+    background: white; border: 1px solid var(--border);
+    border-radius: 10px; padding: 1.1rem 1.3rem;
+    margin-bottom: 1rem;
+  }
+  .question .qnum {
+    display: inline-block; background: var(--accent-soft); color: var(--accent);
+    font-size: .78rem; font-weight: 700; padding: .15em .55em;
+    border-radius: 4px; margin-bottom: .5rem; letter-spacing: .04em;
+  }
+  .question .qtext { font-weight: 600; margin: .2rem 0 .8rem; }
+  .question label {
+    display: block; padding: .45rem .7rem; border-radius: 6px;
+    cursor: pointer; margin: .2rem 0; border: 1px solid transparent;
+    transition: background .12s;
+  }
+  .question label:hover { background: #f4f2eb; }
+  .question label.correct { background: var(--ok-bg); border-color: var(--ok); }
+  .question label.wrong { background: var(--bad-bg); border-color: var(--bad); }
+  .question input[type="radio"] { margin-right: .55rem; }
+  .question input[type="text"] {
+    width: 100%; padding: .5rem .7rem; font-size: .95rem;
+    border: 1px solid var(--border); border-radius: 6px;
+    font-family: "SF Mono", Consolas, monospace;
+  }
+  .question input[type="text"].correct { border-color: var(--ok); background: var(--ok-bg); }
+  .question input[type="text"].wrong { border-color: var(--bad); background: var(--bad-bg); }
+  .feedback { margin-top: .6rem; font-size: .88rem; display: none; }
+  .feedback.show { display: block; }
+  .feedback.ok { color: var(--ok); }
+  .feedback.bad { color: var(--bad); }
+  .quiz-actions { text-align: center; margin: 2rem 0 1rem; }
+  .quiz-actions button {
+    font-size: 1rem; font-weight: 600; padding: .75rem 2rem;
+    border-radius: 8px; border: none; cursor: pointer;
+    background: var(--accent); color: white; margin: 0 .4rem;
+  }
+  .quiz-actions button:hover { background: #0d3d22; }
+  .quiz-actions button.secondary { background: white; color: var(--accent); border: 1px solid var(--accent); }
+  .quiz-actions button.secondary:hover { background: var(--accent-soft); }
+  #final-result {
+    display: none; text-align: center; padding: 1.5rem;
+    border-radius: 10px; margin: 1.5rem 0; font-size: 1.15rem; font-weight: 600;
+  }
+  #final-result.show { display: block; }
+  #final-result.pass { background: var(--ok-bg); color: var(--ok); border: 2px solid var(--ok); }
+  #final-result.fail { background: var(--bad-bg); color: var(--bad); border: 2px solid var(--bad); }
+
+  @media (max-width: 640px) {
+    nav.toc ol { columns: 1; }
+    header h1 { font-size: 1.6rem; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>How to Build an Interpreter</h1>
+  <p>A hands-on tutorial — lex, parse, and evaluate a small R-like language, then compile and ship it as a Windows app</p>
+</header>
+
+<main>
+
+<nav class="toc">
+  <h2>Contents</h2>
+  <ol>
+    <li><a href="#concepts">What an interpreter is</a></li>
+    <li><a href="#source">The source code</a></li>
+    <li><a href="#toolchain">Installing the toolchain</a></li>
+    <li><a href="#compile">Compiling</a></li>
+    <li><a href="#run">Running &amp; testing</a></li>
+    <li><a href="#package">Packaging for users</a></li>
+    <li><a href="#binary">Inside the .exe</a></li>
+    <li><a href="#mobile">Why not on iPhone</a></li>
+    <li><a href="#next">Further extensions</a></li>
+    <li><a href="#quiz"><strong>Quiz (50 questions)</strong></a></li>
+  </ol>
+</nav>
+
+<!-- ===== 1 ===== -->
+<section id="concepts">
+  <h2>1. What an interpreter is</h2>
+  <h3>Interpreter vs. compiler</h3>
+  <p>What we built is an <strong>interpreter</strong>, not a compiler.</p>
+  <table>
+    <thead><tr><th>Term</th><th>What it does</th><th>In our project</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Source code</strong></td><td>Human-readable text describing a program</td><td><code>rlike.cpp</code></td></tr>
+      <tr><td><strong>Compiler</strong></td><td>Translates source into a standalone executable ahead of time</td><td><code>g++</code></td></tr>
+      <tr><td><strong>Interpreter</strong></td><td>Reads source and executes it directly, producing no separate binary</td><td><code>rlike.exe</code></td></tr>
+    </tbody>
+  </table>
+  <h3>The interpreter pipeline</h3>
+  <div class="pipeline">
+    <span>Source text</span><span class="arrow">→</span>
+    <span>Lexer</span><span class="arrow">→</span>
+    <span>Tokens</span><span class="arrow">→</span>
+    <span>Parser</span><span class="arrow">→</span>
+    <span>AST</span><span class="arrow">→</span>
+    <span>Evaluator</span><span class="arrow">→</span>
+    <span>Result</span>
+  </div>
+  <h3>Everything is bits</h3>
+  <p>All files are sequences of 0s and 1s. <code>rlike.cpp</code> is bits that decode as text; <code>rlike.exe</code> is bits arranged as a PE header, machine code, data, and an embedded C++ runtime. The first two bytes of any Windows <code>.exe</code> are <code>4D 5A</code> (<code>MZ</code>).</p>
+</section>
+
+<!-- ===== 2 ===== -->
+<section id="source">
+  <h2>2. The source code</h2>
+  <p><code>rlike.cpp</code> is a single-file C++ program organized around four core parts — <code>struct Value</code>, <code>class Lexer</code>, <code>class Parser</code>, <code>class Interpreter</code> — plus an <code>Env</code> for closures. <code>main()</code> is a REPL with multi-line support.</p>
+
+  <h3>What rlike 0.3 supports</h3>
+  <ul class="check">
+    <li>Numeric literals — <code>10</code>, <code>3.14</code></li>
+    <li>Strings — <code>"hello"</code>, <code>'hello'</code>, escapes like <code>\n</code></li>
+    <li><strong>Logicals and missing values</strong> — <code>TRUE</code>, <code>FALSE</code>, <code>T</code>, <code>F</code>, <code>NA</code></li>
+    <li><strong>Three-valued logic</strong> — <code>!</code>, <code>&amp;&amp;</code>, <code>||</code> with R-style <code>NA</code> propagation</li>
+    <li>Assignment — <code>x &lt;- 10</code> or <code>x = 10</code></li>
+    <li>Arithmetic — <code>+  -  *  /  %</code> and range <code>1:10</code></li>
+    <li>Comparisons — <code>==  !=  &lt;  &gt;  &lt;=  &gt;=</code> (<code>NA</code> in, <code>NA</code> out)</li>
+    <li>Vectors — <code>c(1, 2, 3)</code></li>
+    <li>Full R-style recycling — <code>c(1,2,3,4) + c(10,20) → c(11,22,13,24)</code></li>
+    <li>Indexing — <code>v[2]</code>, <code>v[c(1,3)]</code>, <code>s[1]</code> (1-based)</li>
+    <li>Control flow — <code>if</code>/<code>else</code>, <code>for (x in v)</code>, <code>while</code></li>
+    <li>User-defined functions with closures — <code>f &lt;- function(x) x * 2</code></li>
+    <li>Lists — <code>list(1, "two", c(3,4))</code></li>
+    <li>Data frames — <code>data.frame(c(1,2,3), c("a","b","c"))</code></li>
+    <li><strong>Data-frame column access by name</strong> — <code>df$col</code> and <code>df["col"]</code></li>
+    <li>Built-ins: <code>print c list length is.na sqrt seq rep paste as.numeric as.character as.logical data.frame nrow names</code></li>
+    <li>Comments (<code>#</code>) and multi-line input</li>
+  </ul>
+
+  <h3>Still not supported</h3>
+  <ul class="check cross">
+    <li>Logical <em>vectors</em> — <code>c(TRUE, FALSE)</code> raises an error; <code>TRUE</code>/<code>FALSE</code>/<code>NA</code> are scalars</li>
+    <li>Assignment into an index — <code>v[2] &lt;- 99</code></li>
+    <li>Two-dimensional data-frame indexing — <code>df[row, col]</code></li>
+    <li>Explicit <code>return</code> inside functions</li>
+    <li>The <code>*apply</code> family and statistical functions</li>
+    <li>Factors and vector attributes beyond data-frame columns</li>
+  </ul>
+
+  <h3>The three places every feature touches</h3>
+  <p>Each extension in 0.3 changed exactly three places, which is the payoff of the clean pipeline:</p>
+  <table>
+    <thead><tr><th>Layer</th><th>What changed for logicals/NA and df$col</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Lexer</strong></td><td>New <code>T_DOLLAR</code> token for <code>$</code>; recognized <code>&amp;&amp;</code>, <code>||</code>, <code>!</code>; keywords <code>TRUE</code>, <code>FALSE</code>, <code>NA</code> routed to primary parsing</td></tr>
+      <tr><td><strong>Parser</strong></td><td>New AST nodes <code>LglNode</code> (stores 1/0/−1) and <code>MemberNode</code> (for <code>target$col</code>); a <code>parseOr</code>/<code>parseAnd</code> layer for <code>||</code>/<code>&amp;&amp;</code></td></tr>
+      <tr><td><strong>Evaluator</strong></td><td>New <code>LGL</code> kind with <code>NA</code> sentinel (<code>lgl = −1</code>); three-valued logic in <code>&amp;&amp;</code>/<code>||</code>/<code>!</code>; <code>NA</code> propagation in comparisons and arithmetic; <code>MemberNode</code> resolves a named DF column; <code>df["col"]</code> handled inside <code>index()</code></td></tr>
+    </tbody>
+  </table>
+
+  <h3>Three-valued logic, in one table</h3>
+  <table>
+    <thead><tr><th>Expression</th><th>Result</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td><code>NA &amp;&amp; TRUE</code></td><td><code>NA</code></td><td>TRUE doesn't settle it — the NA could be FALSE</td></tr>
+      <tr><td><code>NA &amp;&amp; FALSE</code></td><td><code>FALSE</code></td><td>FALSE on either side forces FALSE</td></tr>
+      <tr><td><code>NA || TRUE</code></td><td><code>TRUE</code></td><td>TRUE on either side forces TRUE</td></tr>
+      <tr><td><code>NA || FALSE</code></td><td><code>NA</code></td><td>FALSE doesn't settle it</td></tr>
+      <tr><td><code>NA == 5</code></td><td><code>NA</code></td><td>Comparisons with NA propagate NA</td></tr>
+      <tr><td><code>is.na(NA)</code></td><td><code>TRUE</code></td><td>The only reliable way to test for missingness</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ===== 3 ===== -->
+<section id="toolchain">
+  <h2>3. Installing the toolchain</h2>
+  <p>We used <strong>MSYS2</strong> to get a modern GCC.</p>
+  <pre><code>winget install --id MSYS2.MSYS2 -e --accept-package-agreements --accept-source-agreements</code></pre>
+  <p>Then, in the <strong>MSYS2 UCRT64</strong> terminal:</p>
+  <pre><code>pacman -S --needed mingw-w64-ucrt-x86_64-toolchain</code></pre>
+  <div class="note"><strong>Gotcha:</strong> <code>pacman</code> only exists inside the MSYS2 terminal — not in PowerShell.</div>
+  <pre><code><span class="prompt">$</span> g++ --version
+g++.exe (Rev4, Built by MSYS2 project) 16.2.0</code></pre>
+</section>
+
+<!-- ===== 4 ===== -->
+<section id="compile">
+  <h2>4. Compiling</h2>
+  <pre><code><span class="prompt">$</span> cd /c/Users/&lt;you&gt;/myProgrammingLanguage
+<span class="prompt">$</span> g++ rlike.cpp -O2 -static -o rlike.exe</code></pre>
+  <table>
+    <thead><tr><th>Flag</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>-O2</code></td><td>Optimize for speed</td></tr>
+      <tr><td><code>-static</code></td><td>Statically link the C++ runtime — the .exe runs without extra DLLs</td></tr>
+      <tr><td><code>-o rlike.exe</code></td><td>Name the output</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ===== 5 ===== -->
+<section id="run">
+  <h2>5. Running &amp; testing</h2>
+  <p>In UCRT64: <code>./rlike.exe</code>. In PowerShell: <code>.\rlike.exe</code> (the <code>.\</code> prefix is required).</p>
+  <pre><code>rlike 0.3 — type 'quit' to exit
+<span class="prompt">&gt;</span> v &lt;- c(1, 2, 3)
+c(1, 2, 3)
+<span class="prompt">&gt;</span> v + 10
+c(11, 12, 13)
+<span class="prompt">&gt;</span> c(1,2,3,4) + c(10,20)
+c(11, 22, 13, 24)
+<span class="prompt">&gt;</span> v[2]
+2
+<span class="prompt">&gt;</span> s &lt;- "hello"
+"hello"
+<span class="prompt">&gt;</span> paste(s, "world")
+"hello world"
+<span class="prompt">&gt;</span> f &lt;- function(n) n * n
+&lt;function&gt;
+<span class="prompt">&gt;</span> f(7)
+49
+<span class="prompt">&gt;</span> for (i in 1:3) print(i)
+1
+2
+3
+<span class="prompt">&gt;</span> TRUE
+TRUE
+<span class="prompt">&gt;</span> NA
+NA
+<span class="prompt">&gt;</span> NA &amp;&amp; FALSE
+FALSE
+<span class="prompt">&gt;</span> is.na(NA)
+TRUE
+<span class="prompt">&gt;</span> NA == 5
+NA
+<span class="prompt">&gt;</span> df &lt;- data.frame(c(1,2,3), c("a","b","c"))
+data.frame(V1 = c(1, 2, 3), V2 = c("a", "b", "c"))
+<span class="prompt">&gt;</span> df$V2
+c("a", "b", "c")
+<span class="prompt">&gt;</span> df["V1"]
+c(1, 2, 3)
+<span class="prompt">&gt;</span> names(df)
+list("V1", "V2")
+<span class="prompt">&gt;</span> quit</code></pre>
+</section>
+
+<!-- ===== 6 ===== -->
+<section id="package">
+  <h2>6. Packaging for users</h2>
+  <pre><code><span class="prompt">$</span> pacman -S zip
+<span class="prompt">$</span> zip rlike-0.3.zip rlike.exe README.txt</code></pre>
+  <p>Or in PowerShell:</p>
+  <pre><code><span class="prompt">PS&gt;</span> Compress-Archive -Path rlike.exe, README.txt -DestinationPath rlike-0.3.zip</code></pre>
+  <div class="warn"><strong>SmartScreen:</strong> unsigned executables trigger "Windows protected your PC". Users click <em>More info → Run anyway</em>. A paid code-signing certificate removes the warning.</div>
+</section>
+
+<!-- ===== 7 ===== -->
+<section id="binary">
+  <h2>7. Inside the .exe</h2>
+  <table>
+    <thead><tr><th>Goal</th><th>Tool</th></tr></thead>
+    <tbody>
+      <tr><td>Raw bytes</td><td><code>Format-Hex</code>, <code>xxd</code></td></tr>
+      <tr><td>PE structure</td><td><code>objdump -x</code></td></tr>
+      <tr><td>Disassembly</td><td><code>objdump -d</code></td></tr>
+      <tr><td>Strings</td><td><code>strings</code></td></tr>
+      <tr><td>Decompiled pseudocode</td><td>Ghidra, IDA Free</td></tr>
+      <tr><td>Debug</td><td><code>gdb</code></td></tr>
+    </tbody>
+  </table>
+  <p>Inside: DOS stub (<code>MZ</code>), PE header, <code>.text</code> (code), <code>.rdata</code> (string literals), <code>.data</code>/<code>.bss</code>, <code>.rsrc</code>, relocation/debug tables.</p>
+</section>
+
+<!-- ===== 8 ===== -->
+<section id="mobile">
+  <h2>8. Why not on iPhone</h2>
+  <p><code>rlike.exe</code> cannot run on iOS: no PE execution, sandbox restrictions, App Store rules. Workarounds (UTM SE, jailbreak tools) are impractical. For real R on iPhone, install <strong>webRios</strong>.</p>
+</section>
+
+<!-- ===== 9 ===== -->
+<section id="next">
+  <h2>9. Further extensions</h2>
+  <p>Logicals/NA and data-frame column access are now implemented. Natural next steps:</p>
+  <ul>
+    <li><strong>Logical vectors</strong> — extend <code>c()</code> to build a logical vector kind so <code>c(TRUE, FALSE)</code> works and vectorized <code>&amp;</code>/<code>|</code> become meaningful.</li>
+    <li><strong>Index assignment</strong> — <code>v[2] &lt;- 99</code> needs a new lvalue-aware <code>AssignNode</code>.</li>
+    <li><strong>2-D data-frame indexing</strong> — <code>df[row, col]</code> with row and column selectors.</li>
+    <li><strong>Explicit <code>return</code></strong> — a keyword that sets the function's exit value and unwinds the call stack.</li>
+    <li><strong>Vectorized <code>ifelse</code></strong> — <code>ifelse(cond, a, b)</code> element-wise across a vector.</li>
+    <li><strong>Apply family</strong> — <code>sapply</code>, <code>lapply</code>, <code>Map</code>.</li>
+    <li><strong>Statistical built-ins</strong> — <code>mean</code>, <code>sum</code>, <code>sd</code>, <code>cor</code>.</li>
+  </ul>
+  <p>Each still touches exactly three places: the lexer, the parser, and the evaluator. That symmetry is what makes the interpreter easy to grow.</p>
+</section>
+
+<!-- ===== QUIZ ===== -->
+<section id="quiz">
+  <h2>Quiz — 50 questions</h2>
+
+  <div class="quiz-intro">
+    <p><strong>How it works:</strong> Answer all 50 questions, then click <em>Check Answers</em>. Each question gives instant feedback, and a final score appears at the top of the quiz. Click <em>Reset</em> to try again.</p>
+    <p style="margin:0;color:var(--muted);font-size:.9rem;">Multiple-choice questions have one correct answer. Fill-in questions accept exact commands, filenames, or short phrases (case-insensitive, whitespace-trimmed).</p>
+  </div>
+
+  <div class="quiz-score" id="score-bar">Score: <span id="score">0</span> / 50 &nbsp;·&nbsp; Answered: <span id="answered">0</span> / 50</div>
+
+  <div id="questions"></div>
+
+  <div class="quiz-actions">
+    <button id="check-btn">Check Answers</button>
+    <button id="reset-btn" class="secondary">Reset</button>
+  </div>
+
+  <div id="final-result"></div>
+</section>
+
+</main>
+
+<footer>
+  A learning project about interpreters — built with MSYS2 UCRT64, GCC 16.2.0, and the <code>-static</code> flag.
+</footer>
+
+<script>
+(function () {
+  const QUESTIONS = [
+    // --- Concepts (1-8) ---
+    { type:'mc', q:'What kind of program is rlike.exe?',
+      options:['A compiler','An interpreter','A linker','A debugger'], correct:1,
+      explain:'rlike.exe reads and executes R-like code directly, producing no separate binary — that is an interpreter.' },
+    { type:'mc', q:'What role does g++ play in this project?',
+      options:['It interprets R code','It compiles rlike.cpp into rlike.exe','It packages the zip','It signs the executable'], correct:1,
+      explain:'g++ is the C++ compiler that translates rlike.cpp into the native executable rlike.exe.' },
+    { type:'mc', q:'Which file is the source code of the interpreter?',
+      options:['rlike.exe','README.txt','rlike.cpp','rlike-0.3.zip'], correct:2,
+      explain:'rlike.cpp is the human-readable C++ source. rlike.exe is its compiled form.' },
+    { type:'mc', q:'In the interpreter pipeline, what does the lexer produce?',
+      options:['An AST','Tokens','Machine code','A PE header'], correct:1,
+      explain:'The lexer turns raw characters into tokens (identifiers, numbers, operators, etc.).' },
+    { type:'mc', q:'What does the parser produce?',
+      options:['Tokens','An abstract syntax tree (AST)','A zip file','An .exe'], correct:1,
+      explain:'The parser consumes tokens and builds an AST that the evaluator walks.' },
+    { type:'mc', q:'What are the first two bytes of every Windows .exe, and what do they spell?',
+      options:['0x50 0x4B (PK)','0x4D 0x5A (MZ)','0x7F 0x45 (ELF)','0xFF 0xFE (BOM)'], correct:1,
+      explain:'Windows executables begin with 4D 5A, the legacy DOS signature "MZ".' },
+    { type:'mc', q:'Why is every file "just 0s and 1s" not a useful distinction?',
+      options:['Because files are actually decimal','Because all data — text, images, executables — is bits; what differs is the arrangement and meaning','Because only .exe files are binary','Because bits are stored as bytes'], correct:1,
+      explain:'All files are bits. The difference is how those bits are structured and interpreted.' },
+    { type:'mc', q:'A tree-walking interpreter evaluates…',
+      options:['The raw source string directly','The AST produced by the parser','The PE header','The machine code produced by a compiler'], correct:1,
+      explain:'A tree-walking interpreter recursively evaluates nodes of the AST.' },
+
+    // --- Source code / features (9-22) ---
+    { type:'mc', q:'Which C++ class stores the variable environment in rlike?',
+      options:['Lexer','Parser','Interpreter (with Env)','Value'], correct:2,
+      explain:'Interpreter evaluates AST nodes against an Env, which maps names to Values and chains to a parent for closures.' },
+    { type:'mc', q:'What does struct Value represent in rlike 0.3?',
+      options:['A single double only','A runtime value: NUM, STR, LGL, VEC, LIST, DF, FUNC, or NULL','The PE header','A token type'], correct:1,
+      explain:'Value is a tagged union covering numbers, strings, logicals, vectors, lists, data frames, functions, and NULL.' },
+    { type:'mc', q:'Which syntax does rlike accept for assignment?',
+      options:['x <- 10 only','x = 10 only','Both x <- 10 and x = 10','x := 10'], correct:2,
+      explain:'The lexer treats both <- and = as ASSIGN tokens.' },
+    { type:'mc', q:'What does c(1,2,3,4) + c(10,20) evaluate to?',
+      options:['c(11,22)','c(11,22,13,24)','An error','c(11,12,13,14)'], correct:1,
+      explain:'Full R-style recycling: the shorter vector repeats to match the longer one.' },
+    { type:'mc', q:'Indexing in rlike is…',
+      options:['0-based','1-based, like R','Negative-only','Not supported'], correct:1,
+      explain:'R is 1-based, so v[1] is the first element. rlike follows that convention.' },
+    { type:'mc', q:'What does v[c(1,3)] return for v <- c(10,20,30)?',
+      options:['c(10,20)','c(10,30)','c(20,30)','30'], correct:1,
+      explain:'A vector index selects multiple elements: the 1st and 3rd, i.e. c(10,30).' },
+    { type:'mc', q:'How do you define a function in rlike?',
+      options:['def f(x) x*2','function f(x) { x*2 }','f <- function(x) x * 2','lambda x: x*2'], correct:2,
+      explain:'R-style: the function value is assigned with <-, then called as f(...).' },
+    { type:'mc', q:'What mechanism lets rlike functions capture variables from the enclosing scope?',
+      options:['Global-only variables','An Env chain with a parent pointer (closures)','Macros','A garbage collector'], correct:1,
+      explain:'Each Env points to a parent, so a function body can resolve names in the environment where it was defined.' },
+    { type:'mc', q:'How do you write a vector of logicals in rlike 0.3?',
+      options:['c(TRUE, FALSE)','logical(2)','TRUE/FALSE are scalars; c(TRUE,FALSE) currently errors','as.logical(c(1,0))'], correct:2,
+      explain:'TRUE/FALSE/NA are scalars. c() builds numeric vectors only, so c(TRUE,FALSE) errors — a known limitation.' },
+    { type:'mc', q:'Which of these does rlike 0.3 still NOT support?',
+      options:['if / for / while','Assignment into an index (v[2] <- 99)','df$col','NA'],
+      correct:1,
+      explain:'Control flow, df$col, and NA are in 0.3. Index assignment, df[row,col], and explicit return are still missing.' },
+    { type:'mc', q:'What does NA && FALSE evaluate to?',
+      options:['NA','FALSE','TRUE','An error'], correct:1,
+      explain:'FALSE on either side forces FALSE, regardless of the other operand — three-valued logic.' },
+    { type:'mc', q:'What does NA || TRUE evaluate to?',
+      options:['NA','FALSE','TRUE','An error'], correct:2,
+      explain:'TRUE on either side forces TRUE, regardless of the other operand.' },
+    { type:'mc', q:'What does NA == 5 evaluate to?',
+      options:['FALSE','TRUE','NA','An error'], correct:2,
+      explain:'Comparisons with NA propagate NA — the result is not knowable.' },
+    { type:'mc', q:'Which built-in is the reliable way to test for missingness?',
+      options:['x == NA','is.na(x)','length(x)','as.logical(x)'], correct:1,
+      explain:'x == NA returns NA; is.na(x) returns TRUE or FALSE.' },
+
+    // --- Data frames (23-26) ---
+    { type:'mc', q:'What does data.frame(c(1,2,3), c("a","b","c")) produce?',
+      options:['A vector of 6 values','A data frame with two columns V1 and V2, three rows','A list of two strings','An error'], correct:1,
+      explain:'The two vectors become columns V1 and V2, each length 3.' },
+    { type:'mc', q:'Which two syntaxes give you column V1 of a data frame df?',
+      options:['df$V1 only','df["V1"] only','Both df$V1 and df["V1"]','df.V1'], correct:2,
+      explain:'Both dollar access and string indexing resolve the named column.' },
+    { type:'mc', q:'What does names(df) return for df <- data.frame(c(1,2), c(3,4))?',
+      options:['c("V1", "V2") as a numeric vector','list("V1", "V2")','2','An error'], correct:1,
+      explain:'names() returns a list of the column-name strings.' },
+    { type:'mc', q:'What does df[row, col] (two-dimensional indexing) do in rlike 0.3?',
+      options:['Selects a cell','Is not supported yet','Returns the whole data frame','Selects a row'], correct:1,
+      explain:'Two-dimensional indexing is a known limitation; only one index or a column name is supported.' },
+
+    // --- Toolchain (27-32) ---
+    { type:'mc', q:'Which package manager installs the g++ toolchain in MSYS2?',
+      options:['apt','pacman','winget','npm'], correct:1,
+      explain:'pacman is MSYS2\'s package manager.' },
+    { type:'mc', q:'Where can you run pacman?',
+      options:['In PowerShell','In CMD','Only inside an MSYS2 terminal (e.g. MSYS2 UCRT64)','In the browser'], correct:2,
+      explain:'pacman is not on the Windows PATH; it only exists inside MSYS2 terminals.' },
+    { type:'mc', q:'Which MSYS2 terminal did we use to install and run g++?',
+      options:['MSYS2 MSYS','MSYS2 UCRT64','MSYS2 MINGW32','Windows PowerShell'], correct:1,
+      explain:'The UCRT64 terminal matches the mingw-w64-ucrt-x86_64 toolchain we installed.' },
+    { type:'mc', q:'What does pacman -S --needed mingw-w64-ucrt-x86_64-toolchain do?',
+      options:['Uninstalls MSYS2','Installs the full UCRT64 GCC toolchain (gcc, g++, gdb, make, …)','Updates Windows','Creates a zip'], correct:1,
+      explain:'It installs all 15 packages in the toolchain group.' },
+    { type:'mc', q:'After installing MSYS2 via winget, what must you do before g++ is available?',
+      options:['Reboot Windows','Install the toolchain with pacman and (if using PowerShell) add C:\\msys64\\ucrt64\\bin to PATH','Run g++ --install','Nothing — it works immediately'], correct:1,
+      explain:'winget only installs MSYS2 itself; the compiler comes from pacman, and PATH must include the UCRT64 bin directory for PowerShell.' },
+    { type:'text', q:'What command verifies that g++ is installed and shows its version? (type the command)',
+      accept:['g++ --version','g++ -v','g++ --v'],
+      explain:'g++ --version prints the version banner.' },
+
+    // --- Compiling (33-36) ---
+    { type:'mc', q:'What does the -static flag do?',
+      options:['Freezes the program','Statically links the C++ runtime so the .exe needs no extra DLLs','Makes the program read-only','Disables optimization'], correct:1,
+      explain:'-static embeds libstdc++ and libgcc into the executable.' },
+    { type:'mc', q:'What does -O2 do?',
+      options:['Runs the program twice','Optimizes for speed','Outputs to O2.exe','Enables debugging'], correct:1,
+      explain:'-O2 is a standard optimization level.' },
+    { type:'mc', q:'In g++ rlike.cpp -O2 -static -o rlike.exe, what does -o specify?',
+      options:['The optimization level','The output file name','The object file','The OS target'], correct:1,
+      explain:'-o names the output file.' },
+    { type:'text', q:'Inside MSYS2, the Windows C:\\ drive is mounted at which path? (type the path)',
+      accept:['/c','/c/','c:/','/cygdrive/c'],
+      explain:'MSYS2 mounts C:\\ at /c/ (so C:\\Users becomes /c/Users).' },
+
+    // --- Running (37-40) ---
+    { type:'mc', q:'How do you run rlike.exe from PowerShell in the current directory?',
+      options:['rlike.exe','./rlike.exe','.\\rlike.exe','run rlike.exe'], correct:2,
+      explain:'PowerShell needs the .\\ prefix for executables in the current folder.' },
+    { type:'mc', q:'How do you run rlike.exe from the MSYS2 UCRT64 terminal?',
+      options:['./rlike.exe','.\\rlike.exe','rlike.exe without a prefix','start rlike.exe'], correct:0,
+      explain:'MSYS2 uses a POSIX-style shell, so ./rlike.exe runs the current-folder executable.' },
+    { type:'text', q:'What do you type at the rlike prompt to exit the REPL? (any one accepted answer)',
+      accept:['quit','exit','quit()','exit()'],
+      explain:'Both quit and exit are accepted.' },
+    { type:'mc', q:'How do you interrupt a stuck command in PowerShell or an MSYS2 terminal?',
+      options:['Ctrl + Z','Ctrl + C','Esc','Alt + F4'], correct:1,
+      explain:'Ctrl + C sends an interrupt to the foreground process.' },
+
+    // --- Packaging (41-43) ---
+    { type:'mc', q:'Which two files should go into the distribution zip?',
+      options:['rlike.cpp and rlike.o','rlike.exe and README.txt','main.cpp and makefile','rlike.exe and rlike.cpp'], correct:1,
+      explain:'Ship the built executable plus the README describing usage and limitations.' },
+    { type:'mc', q:'Which PowerShell cmdlet creates a zip archive?',
+      options:['Compress-Archive','Make-Zip','Zip-File','Archive-New'], correct:0,
+      explain:'Compress-Archive -Path ... -DestinationPath ... builds a zip.' },
+    { type:'mc', q:'Why does SmartScreen warn about rlike.exe?',
+      options:['It contains malware','It is unsigned','It is statically linked','It was built with GCC'], correct:1,
+      explain:'SmartScreen distrusts unsigned executables; users click "More info → Run anyway".' },
+
+    // --- Binary internals (44-47) ---
+    { type:'mc', q:'Which command shows the raw bytes of rlike.exe in PowerShell?',
+      options:['Format-Hex','hexdump','od -x','dir /hex'], correct:0,
+      explain:'Format-Hex .\\rlike.exe prints offset, hex bytes, and ASCII.' },
+    { type:'mc', q:'What does objdump -x rlike.exe show?',
+      options:['The source code','The PE structure and section table','The zip contents','The current directory'], correct:1,
+      explain:'objdump -x parses the PE header and lists sections.' },
+    { type:'mc', q:'Which section of a PE file holds your string literals?',
+      options:['.text','.rdata','.bss','.rsrc'], correct:1,
+      explain:'.rdata holds read-only data, including string literals.' },
+    { type:'mc', q:'Which free tool decompiles machine code back into C-like pseudocode?',
+      options:['Ghidra','Notepad','Format-Hex','pacman'], correct:0,
+      explain:'Ghidra (and IDA Free) reconstruct C-like pseudocode from machine code.' },
+
+    // --- iPhone & further extensions (48-50) ---
+    { type:'mc', q:'Why can\'t rlike.exe run on an iPhone?',
+      options:['iOS cannot execute Windows PE binaries, and the sandbox/App Store rules forbid it','iPhones have no CPU','iOS has no filesystem','The file is too large'], correct:0,
+      explain:'iOS does not run PE executables; the sandbox and review guidelines also forbid arbitrary downloaded code.' },
+    { type:'mc', q:'Which App Store app provides a real R environment on iPhone?',
+      options:['webRios','RStudio Mobile','Xcode','Termux'], correct:0,
+      explain:'webRios runs real R (4.6) locally via WebAssembly.' },
+    { type:'mc', q:'Every new language feature touches which three places?',
+      options:['Lexer (tokens), Parser (AST nodes), Evaluator (eval branches)','Zip, README, and g++','main(), Value, and README','pacman, MSYS2, and PowerShell'], correct:0,
+      explain:'That three-part symmetry is the payoff of the clean pipeline.' }
+  ];
+
+  const qContainer = document.getElementById('questions');
+  const scoreEl = document.getElementById('score');
+  const answeredEl = document.getElementById('answered');
+  const scoreBar = document.getElementById('score-bar');
+  const finalEl = document.getElementById('final-result');
+  const checkBtn = document.getElementById('check-btn');
+  const resetBtn = document.getElementById('reset-btn');
+
+  let checked = false;
+
+  function norm(s) {
+    return (s || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .replace(/[;]+$/,'')
+      .replace(/[“”]/g,'"');
+  }
+
+  function render() {
+    qContainer.innerHTML = '';
+    QUESTIONS.forEach((item, i) => {
+      const card = document.createElement('div');
+      card.className = 'question';
+      card.dataset.index = i;
+
+      const num = document.createElement('span');
+      num.className = 'qnum';
+      num.textContent = 'Q' + (i + 1);
+      card.appendChild(num);
+
+      const qt = document.createElement('div');
+      qt.className = 'qtext';
+      qt.textContent = item.q;
+      card.appendChild(qt);
+
+      if (item.type === 'mc') {
+        item.options.forEach((opt, j) => {
+          const label = document.createElement('label');
+          const input = document.createElement('input');
+          input.type = 'radio';
+          input.name = 'q' + i;
+          input.value = j;
+          label.appendChild(input);
+          label.appendChild(document.createTextNode(opt));
+          card.appendChild(label);
+        });
+      } else {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.placeholder = 'Type your answer…';
+        input.name = 'q' + i;
+        card.appendChild(input);
+      }
+
+      const fb = document.createElement('div');
+      fb.className = 'feedback';
+      fb.id = 'fb' + i;
+      card.appendChild(fb);
+
+      qContainer.appendChild(card);
+    });
+    updateProgress();
+  }
+
+  function getUserAnswer(i) {
+    const item = QUESTIONS[i];
+    if (item.type === 'mc') {
+      const sel = document.querySelector('input[name="q' + i + '"]:checked');
+      return sel ? Number(sel.value) : null;
+    }
+    const el = document.querySelector('input[name="q' + i + '"]');
+    return el ? el.value : '';
+  }
+
+  function isAnswered(i) {
+    const item = QUESTIONS[i];
+    if (item.type === 'mc') return getUserAnswer(i) !== null;
+    return norm(getUserAnswer(i)).length > 0;
+  }
+
+  function isCorrect(i) {
+    const item = QUESTIONS[i];
+    const ans = getUserAnswer(i);
+    if (item.type === 'mc') return ans === item.correct;
+    return item.accept.some(a => norm(a) === norm(ans));
+  }
+
+  function updateProgress() {
+    let answered = 0;
+    for (let i = 0; i < QUESTIONS.length; i++) if (isAnswered(i)) answered++;
+    answeredEl.textContent = answered;
+    if (!checked) scoreEl.textContent = '0';
+  }
+
+  function markQuestion(i) {
+    const item = QUESTIONS[i];
+    const card = qContainer.children[i];
+    const fb = document.getElementById('fb' + i);
+    const ok = isCorrect(i);
+
+    card.querySelectorAll('label').forEach(l => l.classList.remove('correct','wrong'));
+    const textInput = card.querySelector('input[type="text"]');
+    if (textInput) textInput.classList.remove('correct','wrong');
+
+    if (item.type === 'mc') {
+      const labels = card.querySelectorAll('label');
+      const sel = card.querySelector('input[name="q' + i + '"]:checked');
+      if (sel) {
+        const chosen = Number(sel.value);
+        labels[chosen].classList.add(chosen === item.correct ? 'correct' : 'wrong');
+      }
+      if (!ok) labels[item.correct].classList.add('correct');
+    } else if (textInput) {
+      textInput.classList.add(ok ? 'correct' : 'wrong');
+    }
+
+    fb.classList.add('show');
+    fb.classList.remove('ok','bad');
+    if (ok) {
+      fb.classList.add('ok');
+      fb.textContent = '✓ Correct — ' + item.explain;
+    } else {
+      fb.classList.add('bad');
+      const correctText = item.type === 'mc' ? item.options[item.correct] : item.accept[0];
+      fb.textContent = '✗ Answer: ' + correctText + ' — ' + item.explain;
+    }
+  }
+
+  function check() {
+    checked = true;
+    let score = 0;
+    for (let i = 0; i < QUESTIONS.length; i++) {
+      markQuestion(i);
+      if (isCorrect(i)) score++;
+    }
+    scoreEl.textContent = score;
+    const pct = Math.round(score / QUESTIONS.length * 100);
+    finalEl.classList.add('show');
+    finalEl.classList.remove('pass','fail');
+    if (pct >= 70) {
+      finalEl.classList.add('pass');
+      finalEl.textContent = 'Score: ' + score + ' / ' + QUESTIONS.length + ' (' + pct + '%) — Pass. Well done!';
+    } else {
+      finalEl.classList.add('fail');
+      finalEl.textContent = 'Score: ' + score + ' / ' + QUESTIONS.length + ' (' + pct + '%) — Review the tutorial sections above and try again.';
+    }
+    scoreBar.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function reset() {
+    checked = false;
+    finalEl.classList.remove('show','pass','fail');
+    finalEl.textContent = '';
+    qContainer.querySelectorAll('input[type="radio"]').forEach(r => r.checked = false);
+    qContainer.querySelectorAll('input[type="text"]').forEach(t => { t.value = ''; t.classList.remove('correct','wrong'); });
+    qContainer.querySelectorAll('label').forEach(l => l.classList.remove('correct','wrong'));
+    qContainer.querySelectorAll('.feedback').forEach(f => { f.classList.remove('show','ok','bad'); f.textContent = ''; });
+    scoreEl.textContent = '0';
+    updateProgress();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  qContainer.addEventListener('change', updateProgress);
+  qContainer.addEventListener('input', updateProgress);
+  checkBtn.addEventListener('click', check);
+  resetBtn.addEventListener('click', reset);
+
+  render();
+})();
+</script>
+
+</body>
+</html>
