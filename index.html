@@ -153,6 +153,7 @@
     <li><a href="#toolchain">Installing the toolchain</a></li>
     <li><a href="#compile">Compiling</a></li>
     <li><a href="#run">Running &amp; testing</a></li>
+    <li><a href="#testing">How to test the software</a></li>
     <li><a href="#package">Packaging for users</a></li>
     <li><a href="#binary">Inside the .exe</a></li>
     <li><a href="#mobile">Why not on iPhone</a></li>
@@ -323,8 +324,92 @@ list("V1", "V2")
 </section>
 
 <!-- ===== 6 ===== -->
+<section id="testing">
+  <h2>6. How to test the software</h2>
+  <p>Testing an interpreter is mostly about exercising every path the evaluator can take. A structured set of tests lets you re-run the same checks after every change.</p>
+
+  <h3>Smoke test</h3>
+  <p>Start the program and paste this block in. Each line is annotated with the expected output so you can spot mismatches quickly.</p>
+  <pre><code>x &lt;- 10                 <span class="comment"># 10</span>
+v &lt;- c(1, 2, 3)         <span class="comment"># c(1, 2, 3)</span>
+v + 10                  <span class="comment"># c(11, 12, 13)</span>
+c(1,2,3,4) + c(10,20)   <span class="comment"># c(11, 22, 13, 24)</span>
+1:5                     <span class="comment"># c(1, 2, 3, 4, 5)</span>
+v[2]                    <span class="comment"># 2</span>
+v[c(1,3)]               <span class="comment"># c(1, 3)</span>
+paste("hello", "world") <span class="comment"># "hello world"</span>
+f &lt;- function(n) n * n  <span class="comment"># &lt;function&gt;</span>
+f(7)                    <span class="comment"># 49</span>
+for (i in 1:3) print(i) <span class="comment"># 1 / 2 / 3</span>
+TRUE                    <span class="comment"># TRUE</span>
+NA                      <span class="comment"># NA</span>
+NA &amp;&amp; FALSE             <span class="comment"># FALSE</span>
+is.na(NA)               <span class="comment"># TRUE</span>
+NA == 5                 <span class="comment"># NA</span>
+df &lt;- data.frame(c(1,2,3), c("a","b","c"))
+df$V2                   <span class="comment"># c("a", "b", "c")</span>
+df["V1"]                <span class="comment"># c(1, 2, 3)</span>
+names(df)               <span class="comment"># list("V1", "V2")</span>
+nrow(df)                <span class="comment"># 3</span></code></pre>
+
+  <h3>Error-path test</h3>
+  <p>Every one of these should print <code>Error: ...</code> and <strong>keep the session alive</strong> — an interpreter is only as good as its error handling.</p>
+  <pre><code>undefined_var
+v[99]
+v["x"]
+1 + "a"
+TRUE + 1
+df[1]
+unknown_function(1)
+f()</code></pre>
+
+  <h3>Edge-case test</h3>
+  <p>These catch off-by-one and recycling bugs that manual testing often misses.</p>
+  <pre><code>v[0]                    <span class="comment"># Error: Index out of bounds</span>
+v[1:3]                  <span class="comment"># c(1, 2, 3)</span>
+c(1,2,3,4) + c(10,20)   <span class="comment"># c(11, 22, 13, 24)</span>
+c(1,2,3) + c(10,20)     <span class="comment"># Error: lengths not multiples</span>
+1:3 + 10                <span class="comment"># c(11, 12, 13)</span>
+rep(1, 3)               <span class="comment"># c(1, 1, 1)</span>
+seq(1, 5)               <span class="comment"># c(1, 2, 3, 4, 5)</span>
+length("hello")         <span class="comment"># 5</span>
+sqrt(c(4, 9, 16))       <span class="comment"># c(2, 3, 4)</span>
+NA + 5                  <span class="comment"># NA</span></code></pre>
+
+  <h3>Automated regression test</h3>
+  <p>Commit the manual list as a script file so you can re-run it after every change. The simplest approach needs no code changes — pipe input and diff against a golden file:</p>
+  <pre><code><span class="prompt">$</span> ./rlike.exe &lt; test-input.txt &gt; test-actual.txt
+<span class="prompt">$</span> diff test-expected.txt test-actual.txt</code></pre>
+  <p>If <code>diff</code> prints nothing, all tests passed. If it prints differences, those are your regressions.</p>
+  <p>Option B is a <code>--test</code> mode in the binary itself: read a script file, run each line, and compare against expected results. That gives pass/fail counts and lets the same file serve as documentation.</p>
+
+  <h3>What to test at each layer</h3>
+  <p>The tests above deliberately map onto the three layers you built, so a failure tells you <em>where</em> the bug is:</p>
+  <table>
+    <thead><tr><th>Layer</th><th>Test that exercises it</th><th>What a failure means</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Lexer</strong></td><td><code>"hello\n"</code>, <code>1:5</code>, <code>df$V2</code></td><td>Tokenization of a specific character is broken</td></tr>
+      <tr><td><strong>Parser</strong></td><td><code>if (...) ... else ...</code>, <code>function(n) n*n</code>, <code>v[c(1,3)]</code></td><td>A precedence rule or AST node is wrong</td></tr>
+      <tr><td><strong>Evaluator — arithmetic</strong></td><td><code>v + 10</code>, <code>c(1,2,3,4) + c(10,20)</code></td><td>Recycling or vector math is wrong</td></tr>
+      <tr><td><strong>Evaluator — closures</strong></td><td><code>f &lt;- function(n) n*n; f(7)</code></td><td>Env chain or call frame is wrong</td></tr>
+      <tr><td><strong>Evaluator — logic</strong></td><td><code>NA &amp;&amp; FALSE</code>, <code>NA == 5</code></td><td>Three-valued logic is wrong</td></tr>
+      <tr><td><strong>Evaluator — data frames</strong></td><td><code>df$V2</code>, <code>df["V1"]</code>, <code>names(df)</code></td><td>DF column lookup is wrong</td></tr>
+      <tr><td><strong>Error handling</strong></td><td><code>v[99]</code>, <code>undefined_var</code></td><td>Error is thrown but the session dies</td></tr>
+    </tbody>
+  </table>
+
+  <div class="note">
+    <strong>Minimum before sharing:</strong> run the smoke test, the error-path list, and the edge-case list; then extract the zip on a clean machine (or VM without MSYS2) and confirm <code>rlike.exe</code> launches and passes the smoke test there too. If those four pass, the build is safe to hand to someone else.
+  </div>
+
+  <div class="warn">
+    <strong>Don't</strong> test against real R's output. <code>rlike</code> deliberately differs in places (no logical vectors, no <code>NA</code> in <code>c()</code>, integer vs double printing). Treat the expected outputs as the specification of <em>this</em> language, not a claim of R compatibility.
+  </div>
+</section>
+
+<!-- ===== 7 ===== -->
 <section id="package">
-  <h2>6. Packaging for users</h2>
+  <h2>7. Packaging for users</h2>
   <pre><code><span class="prompt">$</span> pacman -S zip
 <span class="prompt">$</span> zip rlike-0.3.zip rlike.exe README.txt</code></pre>
   <p>Or in PowerShell:</p>
@@ -332,9 +417,9 @@ list("V1", "V2")
   <div class="warn"><strong>SmartScreen:</strong> unsigned executables trigger "Windows protected your PC". Users click <em>More info → Run anyway</em>. A paid code-signing certificate removes the warning.</div>
 </section>
 
-<!-- ===== 7 ===== -->
+<!-- ===== 8 ===== -->
 <section id="binary">
-  <h2>7. Inside the .exe</h2>
+  <h2>8. Inside the .exe</h2>
   <table>
     <thead><tr><th>Goal</th><th>Tool</th></tr></thead>
     <tbody>
@@ -349,15 +434,15 @@ list("V1", "V2")
   <p>Inside: DOS stub (<code>MZ</code>), PE header, <code>.text</code> (code), <code>.rdata</code> (string literals), <code>.data</code>/<code>.bss</code>, <code>.rsrc</code>, relocation/debug tables.</p>
 </section>
 
-<!-- ===== 8 ===== -->
+<!-- ===== 9 ===== -->
 <section id="mobile">
-  <h2>8. Why not on iPhone</h2>
+  <h2>9. Why not on iPhone</h2>
   <p><code>rlike.exe</code> cannot run on iOS: no PE execution, sandbox restrictions, App Store rules. Workarounds (UTM SE, jailbreak tools) are impractical. For real R on iPhone, install <strong>webRios</strong>.</p>
 </section>
 
-<!-- ===== 9 ===== -->
+<!-- ===== 10 ===== -->
 <section id="next">
-  <h2>9. Further extensions</h2>
+  <h2>10. Further extensions</h2>
   <p>Logicals/NA and data-frame column access are now implemented. Natural next steps:</p>
   <ul>
     <li><strong>Logical vectors</strong> — extend <code>c()</code> to build a logical vector kind so <code>c(TRUE, FALSE)</code> works and vectorized <code>&amp;</code>/<code>|</code> become meaningful.</li>
@@ -534,30 +619,32 @@ list("V1", "V2")
       options:['Ctrl + Z','Ctrl + C','Esc','Alt + F4'], correct:1,
       explain:'Ctrl + C sends an interrupt to the foreground process.' },
 
-    // --- Packaging (41-43) ---
+    // --- Testing (41-43) ---
+    { type:'mc', q:'After an error like v[99], what should the rlike REPL do?',
+      options:['Exit the process','Print "Error: ..." and keep the session running','Restart the interpreter','Silently return 0'], correct:1,
+      explain:'Errors are caught in main() and printed; the REPL continues. That is the key property the error-path tests verify.' },
+    { type:'mc', q:'What is the simplest automated regression setup for rlike?',
+      options:['Re-run every command by hand','Pipe a script into rlike.exe and diff the output against a golden file','Compile with -g and step through gdb','Open the .exe in Ghidra'], correct:1,
+      explain:'./rlike.exe < test-input.txt > test-actual.txt; diff test-expected.txt test-actual.txt — no code changes needed.' },
+    { type:'mc', q:'Why should you not compare rlike output against real R output?',
+      options:['Because R is proprietary','Because rlike deliberately differs (no logical vectors, no NA in c(), integer vs double printing)','Because R is too slow','Because rlike output is random'], correct:1,
+      explain:'Treat the expected outputs as the specification of rlike, not a claim of R compatibility.' },
+
+    // --- Packaging (44-45) ---
     { type:'mc', q:'Which two files should go into the distribution zip?',
       options:['rlike.cpp and rlike.o','rlike.exe and README.txt','main.cpp and makefile','rlike.exe and rlike.cpp'], correct:1,
       explain:'Ship the built executable plus the README describing usage and limitations.' },
-    { type:'mc', q:'Which PowerShell cmdlet creates a zip archive?',
-      options:['Compress-Archive','Make-Zip','Zip-File','Archive-New'], correct:0,
-      explain:'Compress-Archive -Path ... -DestinationPath ... builds a zip.' },
     { type:'mc', q:'Why does SmartScreen warn about rlike.exe?',
       options:['It contains malware','It is unsigned','It is statically linked','It was built with GCC'], correct:1,
       explain:'SmartScreen distrusts unsigned executables; users click "More info → Run anyway".' },
 
-    // --- Binary internals (44-47) ---
-    { type:'mc', q:'Which command shows the raw bytes of rlike.exe in PowerShell?',
-      options:['Format-Hex','hexdump','od -x','dir /hex'], correct:0,
-      explain:'Format-Hex .\\rlike.exe prints offset, hex bytes, and ASCII.' },
+    // --- Binary internals (46-47) ---
     { type:'mc', q:'What does objdump -x rlike.exe show?',
       options:['The source code','The PE structure and section table','The zip contents','The current directory'], correct:1,
       explain:'objdump -x parses the PE header and lists sections.' },
     { type:'mc', q:'Which section of a PE file holds your string literals?',
       options:['.text','.rdata','.bss','.rsrc'], correct:1,
       explain:'.rdata holds read-only data, including string literals.' },
-    { type:'mc', q:'Which free tool decompiles machine code back into C-like pseudocode?',
-      options:['Ghidra','Notepad','Format-Hex','pacman'], correct:0,
-      explain:'Ghidra (and IDA Free) reconstruct C-like pseudocode from machine code.' },
 
     // --- iPhone & further extensions (48-50) ---
     { type:'mc', q:'Why can\'t rlike.exe run on an iPhone?',
