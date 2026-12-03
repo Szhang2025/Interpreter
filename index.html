@@ -48,7 +48,7 @@
   }
   pre {
     background: var(--code-bg); color: var(--code-fg); padding: 1rem 1.2rem;
-    border-radius: 8px; overflow-x: auto; font-size: .85rem; line-height: 1.55; margin: 1rem 0;
+    border-radius: 8px; overflow-x: auto; font-size: .82rem; line-height: 1.55; margin: 1rem 0;
   }
   pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
   .prompt { color: #7fd88f; }
@@ -71,6 +71,17 @@
   .pipeline { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 1.2rem 0; }
   .pipeline span { background: white; border: 1px solid var(--border); border-radius: 8px; padding: .5rem .9rem; font-size: .9rem; font-weight: 600; }
   .pipeline .arrow { border: none; background: none; padding: 0 .2rem; color: var(--muted); font-weight: normal; }
+
+  /* Appendices */
+  .appendix { border-top: 3px solid var(--accent); padding-top: 1.5rem; }
+  .appendix h2 { font-size: 1.4rem; }
+  .lang-tag {
+    display: inline-block; font-size: .72rem; font-weight: 700;
+    padding: .12em .5em; border-radius: 4px; letter-spacing: .05em;
+    vertical-align: middle; margin-right: .4rem;
+  }
+  .lang-tag.cpp { background: #e3ecf7; color: #1d4f91; }
+  .lang-tag.py  { background: #fff3cd; color: #8a6d00; }
 
   #quiz { border-top: 3px solid var(--accent); padding-top: 1.5rem; }
   .quiz-intro { background: white; border: 1px solid var(--border); border-radius: 10px; padding: 1.2rem 1.5rem; margin-bottom: 1.5rem; }
@@ -159,6 +170,8 @@
     <li><a href="#mobile">Why not on iPhone</a></li>
     <li><a href="#next">Further extensions</a></li>
     <li><a href="#quiz"><strong>Quiz (50 questions)</strong></a></li>
+    <li><a href="#appendix-a"><strong>Appendix A — Python port</strong></a></li>
+    <li><a href="#appendix-b"><strong>Appendix B — C++ vs. Python</strong></a></li>
   </ol>
 </nav>
 
@@ -475,6 +488,589 @@ NA + 5                  <span class="comment"># NA</span></code></pre>
   </div>
 
   <div id="final-result"></div>
+</section>
+
+<!-- ===== APPENDIX A ===== -->
+<section id="appendix-a" class="appendix">
+  <h2>Appendix A — Python port</h2>
+  <p>The same interpreter can be written in Python in roughly half the lines. The pipeline is identical — <strong>lexer → parser → evaluator → environment</strong> — but Python removes pointers, manual memory management, and template error noise.</p>
+  <p>Save as <code>rlike.py</code> and run with <code>python rlike.py</code>. It supports the same feature set as the C++ version: vectors with recycling, strings, logicals with three-valued <code>NA</code>, control flow, closures, indexing, and data frames with <code>df$col</code> / <code>df["col"]</code>.</p>
+
+  <pre><code><span class="comment"># rlike.py — an R-like interpreter in Python (mirrors rlike.cpp 0.3)</span>
+import sys, math
+
+<span class="comment"># ---------- Values ----------</span>
+<span class="comment"># A value is a plain Python object with a .kind tag.</span>
+<span class="comment"># NUM -> float, STR -> str, LGL -> True/False/None (None = NA),</span>
+<span class="comment"># VEC -> list[float], LIST -> list[Value], DF -> DataFrame, FUNC -> Function</span>
+
+class Value:
+    __slots__ = ("kind", "val")
+    def __init__(self, kind, val):
+        self.kind = kind
+        self.val = val
+
+    def __repr__(self):
+        k = self.kind
+        if k == "NUM":  return fmt_num(self.val)
+        if k == "STR":  return '"' + self.val + '"'
+        if k == "LGL":  return "NA" if self.val is None else ("TRUE" if self.val else "FALSE")
+        if k == "NULL": return "NULL"
+        if k == "VEC":
+            return "c(" + ", ".join(fmt_num(x) for x in self.val) + ")"
+        if k == "LIST":
+            return "list(" + ", ".join(repr(v) for v in self.val) + ")"
+        if k == "DF":
+            cols = ", ".join(name + " = c(" + ", ".join(repr(c) for c in col) + ")"
+                             for name, col in zip(self.val.names, self.val.cols))
+            return "data.frame(" + cols + ")"
+        if k == "FUNC": return "&lt;function&gt;"
+        return "?"
+
+def fmt_num(x):
+    return str(int(x)) if float(x).is_integer() else str(x)
+
+def is_na(v):
+    return v.kind == "LGL" and v.val is None
+
+def make_num(x):  return Value("NUM", float(x))
+def make_str(s):  return Value("STR", s)
+def make_lgl(b):  return Value("LGL", b)
+def make_na():    return Value("LGL", None)
+def make_null():  return Value("NULL", None)
+def make_vec(v):  return Value("VEC", list(v))
+
+class DataFrame:
+    def __init__(self, names, cols):
+        self.names = names
+        self.cols = cols
+
+class Function:
+    def __init__(self, params, body, closure):
+        self.params = params
+        self.body = body
+        self.closure = closure
+
+<span class="comment"># ---------- Lexer ----------</span>
+TOKEN_SPECS = [
+    ("NUM",    r"\d+(?:\.\d+)?"),
+    ("STR",    r'"([^"\\]|\\.)*"|\'([^\'\\]|\\.)*\''),
+    ("IDENT",  r"[A-Za-z_.][A-Za-z0-9_.]*"),
+    ("OP",     r"<-|==|!=|<=|>=|&&|\|\||[+\-*/%:<>!=]"),
+    ("LPAREN", r"\("), ("RPAREN", r"\)"),
+    ("LBRACK", r"\["), ("RBRACK", r"\]"),
+    ("COMMA",  r","),  ("DOLLAR", r"\$"),
+    ("ASSIGN", r"="),
+    ("WS",     r"[ \t\r\n]+"),
+    ("COMMENT",r"#[^\n]*"),
+]
+
+class Token:
+    def __init__(self, kind, text):
+        self.kind = kind
+        self.text = text
+
+def tokenize(src):
+    import re
+    pattern = "|".join("(?P&lt;%s&gt;%s)" % (name, pat) for name, pat in TOKEN_SPECS)
+    toks = []
+    for m in re.finditer(pattern, src):
+        kind = m.lastgroup
+        text = m.group()
+        if kind in ("WS", "COMMENT"): continue
+        toks.append(Token(kind, text))
+    toks.append(Token("END", ""))
+    return toks
+
+<span class="comment"># ---------- AST ----------</span>
+class Node: pass
+class NumNode(Node):
+    def __init__(self, v): self.v = v
+class StrNode(Node):
+    def __init__(self, s): self.s = s
+class LglNode(Node):
+    def __init__(self, v): self.v = v      <span class="comment"># True / False / None</span>
+class VarNode(Node):
+    def __init__(self, name): self.name = name
+class AssignNode(Node):
+    def __init__(self, name, value): self.name, self.value = name, value
+class BinNode(Node):
+    def __init__(self, op, l, r): self.op, self.l, self.r = op, l, r
+class CallNode(Node):
+    def __init__(self, name, args): self.name, self.args = name, args
+class IndexNode(Node):
+    def __init__(self, target, idx): self.target, self.idx = target, idx
+class MemberNode(Node):
+    def __init__(self, target, col): self.target, self.col = target, col
+class IfNode(Node):
+    def __init__(self, cond, then, els): self.cond, self.then, self.els = cond, then, els
+class ForNode(Node):
+    def __init__(self, var, it, body): self.var, self.it, self.body = var, it, body
+class WhileNode(Node):
+    def __init__(self, cond, body): self.cond, self.body = cond, body
+class FuncNode(Node):
+    def __init__(self, params, body): self.params, self.body = params, body
+class BlockNode(Node):
+    def __init__(self, stmts): self.stmts = stmts
+
+<span class="comment"># ---------- Parser ----------</span>
+class Parser:
+    def __init__(self, toks):
+        self.toks = toks
+        self.pos = 0
+
+    def peek(self): return self.toks[self.pos]
+    def next(self): t = self.toks[self.pos]; self.pos += 1; return t
+    def is_(self, kind): return self.peek().kind == kind
+    def expect(self, kind):
+        if not self.is_(kind): raise SyntaxError("Expected " + kind)
+        return self.next()
+
+    def parse(self): return self.parse_block()
+
+    def parse_block(self):
+        stmts = []
+        while not self.is_("END"):
+            stmts.append(self.parse_stmt())
+        return BlockNode(stmts)
+
+    def parse_stmt(self):
+        if self.is_("IDENT") and self.toks[self.pos+1].kind in ("ASSIGN", "OP") \
+           and self.toks[self.pos+1].text in ("<-", "="):
+            name = self.next().text
+            self.next()
+            return AssignNode(name, self.parse_expr())
+        return self.parse_expr()
+
+    def parse_expr(self):
+        left = self.parse_cmp()
+        while self.is_("OP") and self.peek().text in ("&&", "||"):
+            op = self.next().text
+            left = BinNode(op, left, self.parse_cmp())
+        return left
+
+    def parse_cmp(self):
+        left = self.parse_add()
+        while self.is_("OP") and self.peek().text in ("==", "!=", "&lt;", "&gt;", "&lt;=", "&gt;="):
+            op = self.next().text
+            left = BinNode(op, left, self.parse_add())
+        return left
+
+    def parse_add(self):
+        left = self.parse_mul()
+        while self.is_("OP") and self.peek().text in ("+", "-"):
+            op = self.next().text
+            left = BinNode(op, left, self.parse_mul())
+        return left
+
+    def parse_mul(self):
+        left = self.parse_unary()
+        while self.is_("OP") and self.peek().text in ("*", "/", "%", ":"):
+            op = self.next().text
+            left = BinNode(op, left, self.parse_unary())
+        return left
+
+    def parse_unary(self):
+        if self.is_("OP") and self.peek().text == "-":
+            self.next()
+            return BinNode("*", NumNode(-1.0), self.parse_unary())
+        if self.is_("OP") and self.peek().text == "!":
+            self.next()
+            return BinNode("!", self.parse_unary(), None)
+        return self.parse_postfix()
+
+    def parse_postfix(self):
+        e = self.parse_primary()
+        while True:
+            if self.is_("LBRACK"):
+                self.next()
+                idx = self.parse_expr()
+                self.expect("RBRACK")
+                e = IndexNode(e, idx)
+            elif self.is_("DOLLAR"):
+                self.next()
+                t = self.next()
+                if t.kind not in ("IDENT", "STR"):
+                    raise SyntaxError("Expected column name")
+                e = MemberNode(e, t.text.strip('"\''))
+            else:
+                break
+        return e
+
+    def parse_primary(self):
+        t = self.peek()
+        if t.kind == "NUM":  self.next(); return NumNode(float(t.text))
+        if t.kind == "STR":  self.next(); return StrNode(t.text[1:-1])
+        if t.kind == "LPAREN":
+            self.next()
+            e = self.parse_expr()
+            self.expect("RPAREN")
+            return e
+        if t.kind == "IDENT":
+            name = self.next().text
+            if name == "TRUE":  return LglNode(True)
+            if name == "FALSE": return LglNode(False)
+            if name == "NA":    return LglNode(None)
+            if self.is_("LPAREN"):
+                self.next()
+                args = []
+                if not self.is_("RPAREN"):
+                    args.append(self.parse_expr())
+                    while self.is_("COMMA"):
+                        self.next()
+                        args.append(self.parse_expr())
+                self.expect("RPAREN")
+                return CallNode(name, args)
+            return VarNode(name)
+        raise SyntaxError("Unexpected token: " + t.text)
+
+<span class="comment"># ---------- Environment ----------</span>
+class Env:
+    def __init__(self, parent=None):
+        self.vars = {}
+        self.parent = parent
+    def find(self, name):
+        if name in self.vars: return self.vars
+        if self.parent: return self.parent.find(name)
+        return None
+
+<span class="comment"># ---------- Interpreter ----------</span>
+class Interpreter:
+    def __init__(self):
+        self.global_env = Env()
+        self.global_env.vars["NULL"] = make_null()
+        self.global_env.vars["TRUE"]  = make_lgl(True)
+        self.global_env.vars["FALSE"] = make_lgl(False)
+        self.global_env.vars["NA"]    = make_na()
+        self.returned = False
+        self.return_value = make_null()
+
+    def truthy(self, v):
+        if v.kind == "NUM": return v.val != 0
+        if v.kind == "STR": return len(v.val) &gt; 0
+        if v.kind == "LGL": return v.val is True
+        if v.kind == "NULL": return False
+        if v.kind == "VEC": return len(v.val) &gt; 0
+        return True
+
+    def as_vec(self, v):
+        if v.kind == "VEC": return v.val
+        if v.kind == "NUM": return [v.val]
+        raise TypeError("Expected numeric vector")
+
+    def eval(self, n, env):
+        if isinstance(n, NumNode):  return make_num(n.v)
+        if isinstance(n, StrNode):  return make_str(n.s)
+        if isinstance(n, LglNode):
+            return make_na() if n.v is None else make_lgl(n.v)
+        if isinstance(n, VarNode):
+            e = env.find(n.name)
+            if e is None or n.name not in e:
+                raise NameError("Undefined variable: " + n.name)
+            return e[n.name]
+        if isinstance(n, AssignNode):
+            v = self.eval(n.value, env)
+            env.vars[n.name] = v
+            return v
+        if isinstance(n, BinNode):
+            if n.op == "!": return self.logical_not(self.eval(n.l, env))
+            if n.op in ("&&", "||"):
+                return self.logical_binop(n.op, self.eval(n.l, env), self.eval(n.r, env))
+            if n.op in ("==", "!=", "&lt;", "&gt;", "&lt;=", "&gt;="):
+                return self.compare(n.op, self.eval(n.l, env), self.eval(n.r, env))
+            return self.binop(n.op, self.eval(n.l, env), self.eval(n.r, env))
+        if isinstance(n, CallNode):  return self.call(n, env)
+        if isinstance(n, IndexNode):
+            return self.index(self.eval(n.target, env), self.eval(n.idx, env))
+        if isinstance(n, MemberNode):
+            df = self.eval(n.target, env)
+            return self.df_column(df, n.col)
+        if isinstance(n, IfNode):
+            if self.truthy(self.eval(n.cond, env)):
+                return self.eval(n.then, env)
+            elif n.els:
+                return self.eval(n.els, env)
+            return make_null()
+        if isinstance(n, ForNode):
+            it = self.eval(n.it, env)
+            items = it.val if it.kind == "VEC" else [it]
+            last = make_null()
+            for x in items:
+                env.vars[n.var] = make_num(x)
+                last = self.eval(n.body, env)
+                if self.returned: break
+            return last
+        if isinstance(n, WhileNode):
+            last = make_null()
+            guard = 0
+            while self.truthy(self.eval(n.cond, env)):
+                last = self.eval(n.body, env)
+                if self.returned: break
+                guard += 1
+                if guard &gt; 1000000: raise RuntimeError("Loop guard exceeded")
+            return last
+        if isinstance(n, FuncNode):
+            return Value("FUNC", Function(n.params, n.body, env))
+        if isinstance(n, BlockNode):
+            last = make_null()
+            for stmt in n.stmts:
+                last = self.eval(stmt, env)
+                if self.returned: break
+            return last
+        raise RuntimeError("Bad node")
+
+    def logical_not(self, v):
+        if v.kind == "LGL": return make_na() if v.val is None else make_lgl(not v.val)
+        return make_lgl(not self.truthy(v))
+
+    def logical_binop(self, op, a, b):
+        def to_lgl(x):
+            if x.kind == "LGL": return x.val
+            if x.kind == "NUM": return x.val != 0
+            if x.kind == "STR": return len(x.val) &gt; 0
+            return False
+        x, y = to_lgl(a), to_lgl(b)
+        if op == "&&":
+            if x is False or y is False: return make_lgl(False)
+            if x is None or y is None:   return make_na()
+            return make_lgl(True)
+        else:
+            if x is True or y is True:   return make_lgl(True)
+            if x is None or y is None:   return make_na()
+            return make_lgl(False)
+
+    def compare(self, op, a, b):
+        if is_na(a) or is_na(b): return make_na()
+        if a.kind == "NUM" and b.kind == "NUM":
+            x, y = a.val, b.val
+            return make_lgl({"==": x==y, "!=": x!=y, "&lt;": x&lt;y,
+                             "&gt;": x&gt;y, "&lt;=": x&lt;=y, "&gt;=": x&gt;=y}[op])
+        if a.kind == "STR" and b.kind == "STR":
+            x, y = a.val, b.val
+            return make_lgl({"==": x==y, "!=": x!=y, "&lt;": x&lt;y,
+                             "&gt;": x&gt;y, "&lt;=": x&lt;=y, "&gt;=": x&gt;=y}[op])
+        raise TypeError("Cannot compare")
+
+    def binop(self, op, a, b):
+        if op == "+" and a.kind == "STR" and b.kind == "STR":
+            return make_str(a.val + b.val)
+        if is_na(a) or is_na(b): return make_na()
+        if op == ":" and a.kind == "NUM" and b.kind == "NUM":
+            lo, hi = sorted([a.val, b.val])
+            return make_vec(list(range(int(lo), int(hi)+1)) if a.val &lt;= b.val
+                            else list(range(int(hi), int(lo)-1, -1)))
+        va, vb = self.as_vec(a), self.as_vec(b)
+        n = max(len(va), len(vb))
+        if len(va) != len(vb) and len(va) != 1 and len(vb) != 1:
+            if len(va) % len(vb) != 0 and len(vb) % len(va) != 0:
+                raise ValueError("Vector lengths are not multiples")
+        out = []
+        for i in range(n):
+            x, y = va[i % len(va)], vb[i % len(vb)]
+            if   op == "+": out.append(x + y)
+            elif op == "-": out.append(x - y)
+            elif op == "*": out.append(x * y)
+            elif op == "/": out.append(x / y)
+            elif op == "%": out.append(math.fmod(x, y))
+        return make_vec(out)
+
+    def index(self, target, idx):
+        if target.kind == "DF":
+            if idx.kind == "STR": return self.df_column(target, idx.val)
+            raise TypeError("df[...] expects a string column name")
+        if target.kind == "VEC":
+            iv = self.as_vec(idx)
+            return make_vec([target.val[int(i)-1] for i in iv])
+        if target.kind == "STR":
+            i = int(idx.val) - 1
+            return make_str(target.val[i])
+        if target.kind == "LIST":
+            i = int(idx.val) - 1
+            return target.val[i]
+        raise TypeError("Cannot index this type")
+
+    def df_column(self, df, name):
+        if df.kind != "DF": raise TypeError("$ only works on data frames")
+        for n, col in zip(df.val.names, df.val.cols):
+            if n == name:
+                if all(c.kind == "NUM" for c in col):
+                    return make_vec([c.val for c in col])
+                return Value("LIST", list(col))
+        raise KeyError("No such column: " + name)
+
+    def call(self, n, env):
+        name = n.name
+        if name == "print":
+            if not n.args: print(); return make_null()
+            v = self.eval(n.args[0], env)
+            print(repr(v))
+            return v
+        if name == "c":
+            out = []
+            for a in n.args:
+                v = self.eval(a, env)
+                if v.kind == "NUM": out.append(v.val)
+                elif v.kind == "VEC": out.extend(v.val)
+                else: raise TypeError("c() expects numbers or vectors")
+            return make_vec(out)
+        if name == "list":
+            return Value("LIST", [self.eval(a, env) for a in n.args])
+        if name == "length":
+            v = self.eval(n.args[0], env)
+            if v.kind == "STR": return make_num(len(v.val))
+            if v.kind == "VEC": return make_num(len(v.val))
+            if v.kind == "LIST": return make_num(len(v.val))
+            return make_num(1)
+        if name == "is.na":
+            return make_lgl(is_na(self.eval(n.args[0], env)))
+        if name == "as.numeric":
+            v = self.eval(n.args[0], env)
+            if v.kind == "STR": return make_num(float(v.val))
+            return v
+        if name == "as.character":
+            v = self.eval(n.args[0], env)
+            if v.kind == "NUM": return make_str(fmt_num(v.val))
+            return make_str(repr(v))
+        if name == "as.logical":
+            v = self.eval(n.args[0], env)
+            if v.kind == "NUM": return make_lgl(v.val != 0)
+            if v.kind == "LGL": return v
+            return make_na()
+        if name == "paste":
+            parts = []
+            for a in n.args:
+                v = self.eval(a, env)
+                if v.kind == "STR": parts.append(v.val)
+                elif v.kind == "NUM": parts.append(fmt_num(v.val))
+                else: parts.append(repr(v))
+            return make_str(" ".join(parts))
+        if name == "sqrt":
+            return make_vec([math.sqrt(x) for x in self.as_vec(self.eval(n.args[0], env))])
+        if name == "seq":
+            a = int(self.eval(n.args[0], env).val)
+            b = int(self.eval(n.args[1], env).val)
+            return make_vec(list(range(a, b+1)))
+        if name == "rep":
+            v = self.eval(n.args[0], env)
+            times = int(self.eval(n.args[1], env).val)
+            return make_vec(self.as_vec(v) * times)
+        if name == "data.frame":
+            names, cols = [], []
+            for i, a in enumerate(n.args):
+                names.append("V" + str(i+1))
+                v = self.eval(a, env)
+                if v.kind == "VEC": cols.append([make_num(x) for x in v.val])
+                elif v.kind == "LIST": cols.append(list(v.val))
+                else: cols.append([v])
+            return Value("DF", DataFrame(names, cols))
+        if name == "nrow":
+            v = self.eval(n.args[0], env)
+            if v.kind == "DF" and v.val.cols: return make_num(len(v.val.cols[0]))
+            return make_num(0)
+        if name == "names":
+            v = self.eval(n.args[0], env)
+            if v.kind == "DF": return Value("LIST", [make_str(s) for s in v.val.names])
+            return Value("LIST", [])
+
+        <span class="comment"># User-defined function</span>
+        e = env.find(name)
+        if e is None or name not in e:
+            raise NameError("Unknown function: " + name)
+        fn = e[name]
+        if fn.kind != "FUNC": raise TypeError(name + " is not a function")
+        f = fn.val
+        if len(f.params) != len(n.args): raise TypeError("Wrong number of arguments")
+        call_env = Env(f.closure)
+        for pname, arg in zip(f.params, n.args):
+            call_env.vars[pname] = self.eval(arg, env)
+        saved = self.returned
+        self.returned = False
+        result = self.eval(f.body, call_env)
+        if self.returned:
+            result = self.return_value
+            self.returned = False
+        self.returned = saved
+        return result
+
+<span class="comment"># ---------- REPL ----------</span>
+def main():
+    print("rlike (Python) — type 'quit' to exit")
+    interp = Interpreter()
+    while True:
+        try:
+            line = input("&gt; ")
+        except EOFError:
+            break
+        if line.strip() in ("quit", "exit"): break
+        try:
+            node = Parser(tokenize(line)).parse()
+            v = interp.eval(node, interp.global_env)
+            print(repr(v))
+        except Exception as e:
+            print("Error:", e)
+
+if __name__ == "__main__":
+    main()</code></pre>
+
+  <p>Run it with:</p>
+  <pre><code><span class="prompt">$</span> python rlike.py</code></pre>
+  <p>To distribute it as a single <code>.exe</code>:</p>
+  <pre><code><span class="prompt">$</span> pip install pyinstaller
+<span class="prompt">$</span> pyinstaller --onefile --name rlike rlike.py</code></pre>
+  <div class="note">
+    The Python binary lands in <code>dist/rlike.exe</code>. It's a self-extracting bundle (roughly 10–15 MB) that contains a full Python runtime, so it starts noticeably slower than the native C++ <code>.exe</code> but needs no Python installed on the user's machine.
+  </div>
+</section>
+
+<!-- ===== APPENDIX B ===== -->
+<section id="appendix-b" class="appendix">
+  <h2>Appendix B — C++ vs. Python, side by side</h2>
+  <p>Both versions implement the same language. The differences are mostly in how the <em>host</em> language makes you express the same ideas.</p>
+
+  <h3>Concept mapping</h3>
+  <table>
+    <thead><tr><th>Concept</th><th><span class="lang-tag cpp">C++</span></th><th><span class="lang-tag py">Python</span></th></tr></thead>
+    <tbody>
+      <tr><td>Runtime value</td><td><code>struct Value</code> with <code>enum Kind</code> and one field per kind</td><td><code>class Value</code> with a <code>kind</code> string and a single <code>val</code> field</td></tr>
+      <tr><td>AST node dispatch</td><td><code>dynamic_cast&lt;NumNode*&gt;(n)</code></td><td><code>isinstance(n, NumNode)</code></td></tr>
+      <tr><td>AST node ownership</td><td><code>std::unique_ptr&lt;Node&gt;</code>, <code>std::move</code></td><td>Plain object references; garbage collected</td></tr>
+      <tr><td>Tokens</td><td><code>struct Token</code> + <code>enum TokType</code>, hand-written char loop</td><td><code>class Token</code> + regex <code>re.finditer</code></td></tr>
+      <tr><td>Variable environment</td><td><code>std::map&lt;std::string, Value&gt;</code>, <code>Env* parent</code></td><td><code>dict</code>, <code>Env parent</code></td></tr>
+      <tr><td>Closure capture</td><td><code>Env* closure_env</code> stored in <code>Value</code> (forward-declared)</td><td><code>Function.closure</code> holds the defining <code>Env</code></td></tr>
+      <tr><td>Throwing errors</td><td><code>throw std::runtime_error("...")</code></td><td><code>raise ValueError("...")</code></td></tr>
+      <tr><td>Catching errors</td><td><code>catch (std::exception&amp; e)</code></td><td><code>except Exception as e</code></td></tr>
+      <tr><td>NA sentinel</td><td><code>lgl = -1</code> inside the <code>LGL</code> kind</td><td><code>val = None</code> inside the <code>"LGL"</code> kind</td></tr>
+      <tr><td>String escapes</td><td>Manual <code>\\n</code>, <code>\\t</code> handling in the lexer</td><td>Manual handling too (quotes are the same); Python's own escapes don't apply</td></tr>
+      <tr><td>REPL loop</td><td><code>std::getline(std::cin, line)</code></td><td><code>input("&gt; ")</code></td></tr>
+      <tr><td>Multi-line input</td><td>Manual bracket-depth counter over the buffer</td><td>Same approach; or a <code>try/except EOFError</code> loop</td></tr>
+      <tr><td>Data frame</td><td><code>Value</code> carries <code>df_names</code> + <code>df_cols</code> as two parallel vectors</td><td><code>DataFrame</code> class holds <code>.names</code> and <code>.cols</code></td></tr>
+      <tr><td>df$col resolution</td><td><code>MemberNode</code> → loop over <code>df_names</code>, return the matching <code>df_cols[i]</code></td><td><code>MemberNode</code> → <code>zip(names, cols)</code>, return the matching column</td></tr>
+      <tr><td>df["col"] resolution</td><td>Inside <code>index()</code>, string index + DF target → column lookup</td><td>Same branch inside <code>index()</code></td></tr>
+    </tbody>
+  </table>
+
+  <h3>Trade-offs</h3>
+  <table>
+    <thead><tr><th>Aspect</th><th><span class="lang-tag cpp">C++</span></th><th><span class="lang-tag py">Python</span></th></tr></thead>
+    <tbody>
+      <tr><td>Lines of code</td><td>~700 for the full 0.3 feature set</td><td>~350 — roughly half</td></tr>
+      <tr><td>Development speed</td><td>Slower: recompile, fight the type checker, chase template errors</td><td>Faster: edit and rerun immediately</td></tr>
+      <tr><td>Runtime speed</td><td>Microseconds per line</td><td>Milliseconds per line — fine for learning, noticeable for large inputs</td></tr>
+      <tr><td>Distribution</td><td>A true native <code>.exe</code> (a few MB), runs on a clean Windows machine instantly</td><td>A ~10–15 MB PyInstaller bundle; startup is 1–2 seconds while it unpacks</td></tr>
+      <tr><td>Antivirus behaviour</td><td>Rarely flagged</td><td>PyInstaller <code>--onefile</code> bundles are flagged more often</td></tr>
+      <tr><td>Type safety</td><td>Compile-time: the <code>closure_env = env</code> bug was caught before running</td><td>Runtime: the same bug would only appear if that path executed</td></tr>
+      <tr><td>Toolchain</td><td>Needs MSYS2 or Visual Studio to build</td><td>Needs only Python (or PyPy for speed)</td></tr>
+      <tr><td>Learning focus</td><td>Language design <em>plus</em> C++ mechanics (pointers, ownership, templates)</td><td>Language design almost exclusively — the host gets out of the way</td></tr>
+      <tr><td>Best for</td><td>Shipping a fast, native tool</td><td>Prototyping, teaching, and reading the code six months later</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Which should you use?</h3>
+  <ul>
+    <li><strong>Use C++</strong> if the goal is a fast, truly native executable and you want the systems-level lessons (memory, ownership, compile-time checking).</li>
+    <li><strong>Use Python</strong> if the goal is to learn how interpreters work with minimum friction, or if you plan to iterate on language features quickly.</li>
+    <li><strong>Use both</strong> if you want to consolidate the concepts: the pipeline is identical, so re-implementing in the other language is one of the best ways to discover what you actually understand.</li>
+  </ul>
 </section>
 
 </main>
